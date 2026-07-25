@@ -8,6 +8,10 @@ if [ -n "$OMNIROUTE_MEMORY_MB" ]; then
   export NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=${OMNIROUTE_MEMORY_MB}"
 fi
 
+if [ -f docker/ensure-docker-base-path.mjs ]; then
+  node docker/ensure-docker-base-path.mjs || exit 1
+fi
+
 DATA_PATH="${DATA_DIR:-/app/data}"
 if [ -d "$DATA_PATH" ] && [ ! -w "$DATA_PATH" ]; then
   echo "WARNING: $DATA_PATH is not writable by the current user (UID $(id -u))."
