@@ -479,6 +479,9 @@ async function main(): Promise<void> {
     "open-sse/services/combo.ts",
     "open-sse/services/combo/applyStrategyOrdering.ts",
     "open-sse/services/combo/resolveAutoStrategy.ts",
+    // #3501: the `strategy === "priority"` latency pre-screen moved here with the
+    // target-resolution extraction; the branch is unchanged, just relocated.
+    "open-sse/services/combo/targetResolution.ts",
   ];
   const comboSource = comboDispatchFiles
     .map((rel) => readFileSync(resolvePath(REPO_ROOT, rel), "utf8"))
