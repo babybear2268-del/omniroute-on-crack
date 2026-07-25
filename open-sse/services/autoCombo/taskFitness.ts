@@ -292,12 +292,41 @@ export function getModelsDevTierFitness(model: string, taskType: string): number
 
 // ─── Resolution chain ───────────────────────────────────────────────────
 
-function lookupStaticFitnessTable(normalizedModel: string, normalizedTask: string): number | null {
+/**
+ * Resolve a model id against the static fitness table, LONGEST PATTERN FIRST (#8603).
+ *
+ * The previous implementation returned the first `String.includes` hit in declaration
+ * order, so a shorter pattern declared earlier shadowed a model's own, more specific
+ * row: `FITNESS_TABLE.coding` declares `"gpt-4o": 0.9` before `"gpt-4o-mini": 0.8`, so
+ * `gpt-4o-mini` — an explicitly cheap model — inherited the flagship's 0.9 and its own
+ * row was unreachable. Same for `deepseek-v3.2` vs `deepseek-v3`.
+ *
+ * Ranking by pattern length makes the most specific match win regardless of authoring
+ * order, so the table can be extended without ordering hazards.
+ *
+ * Exported for the regression test: the surrounding resolution chain hits the DB
+ * (user_override / arena_elo / models.dev tier) before reaching layer 4, so testing
+ * this layer through `getTaskFitness` would depend on DB fixture state.
+ */
+export function getStaticFitnessTableScore(model: string, taskType: string): number | null {
+  const normalizedModel = model.toLowerCase();
+  const normalizedTask = taskType.toLowerCase();
   const table = FITNESS_TABLE[normalizedTask] || FITNESS_TABLE.default;
+
+  let bestPattern: string | null = null;
+  let bestScore: number | null = null;
   for (const [pattern, score] of Object.entries(table)) {
-    if (normalizedModel.includes(pattern)) return score;
+    if (!normalizedModel.includes(pattern)) continue;
+    if (bestPattern === null || pattern.length > bestPattern.length) {
+      bestPattern = pattern;
+      bestScore = score;
+    }
   }
-  return null;
+  return bestScore;
+}
+
+function lookupStaticFitnessTable(normalizedModel: string, normalizedTask: string): number | null {
+  return getStaticFitnessTableScore(normalizedModel, normalizedTask);
 }
 
 function lookupWildcardBoosts(normalizedModel: string, normalizedTask: string): number {
