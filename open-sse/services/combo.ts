@@ -1819,10 +1819,7 @@ export async function handleComboChat({
             config.fallbackCompressionMode !== "off"
           ) {
             const { estimateTokens } = await import("./contextManager.ts");
-            // #8594: pass the structured body directly — estimateTokens applies the
-            // #8368 bounded inline-image estimate. JSON.stringify()-ing first forces the
-            // char/4 text path and mis-measures base64 images, firing fallback
-            // compression for requests that actually fit.
+            // #8594: pass the structured body (not JSON.stringify) so estimateTokens keeps the #8368 bounded inline-image estimate instead of over-counting base64 as char/4 text.
             const estimatedTokens = estimateTokens(attemptBody);
             if (estimatedTokens > (config.fallbackCompressionThreshold ?? 1000)) {
               const { applyCompression } = await import("./compression/strategySelector.ts");
