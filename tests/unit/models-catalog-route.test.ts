@@ -182,6 +182,31 @@ test("v1 models catalog includes display names by default", async () => {
   assert.equal(model.name, "Claude Sonnet 4 (The Old LLM 🆓)");
 });
 
+test("v1 models catalog ignores stale OpenAI lifecycle and wrongly imported media rows", async () => {
+  const connection = await seedConnection("openai", { name: "openai-lifecycle" });
+  await modelsDb.replaceSyncedAvailableModelsForConnection("openai", connection.id, [
+    { id: "gpt-5.2-codex", name: "GPT-5.2 Codex", source: "imported" },
+    { id: "gpt-image-2", name: "GPT Image 2", source: "imported" },
+    { id: "sora-2-pro", name: "Sora 2 Pro", source: "imported" },
+  ]);
+  await modelsDb.replaceCustomModels("openai", [
+    { id: "sora-2", name: "Sora 2", source: "imported" },
+  ]);
+
+  const response = await v1ModelsCatalog.getUnifiedModelsResponse(
+    new Request("http://localhost/api/v1/models")
+  );
+  const body = (await response.json()) as { data: Array<{ id: string; type?: string }> };
+  const ids = new Set(body.data.map((item) => item.id));
+
+  assert.equal(response.status, 200);
+  assert.equal(ids.has("openai/gpt-5.2-codex"), false);
+  assert.equal(ids.has("openai/sora-2"), false);
+  assert.equal(ids.has("openai/sora-2-pro"), false);
+  assert.equal(ids.has("openai/gpt-5.6-sol"), true);
+  assert.equal(body.data.find((item) => item.id === "openai/gpt-image-2")?.type, "image");
+});
+
 test("v1 models catalog omits display names when the feature flag is disabled", async () => {
   featureFlagsDb.setFeatureFlagOverride("MODEL_CATALOG_INCLUDE_NAMES", "false");
 

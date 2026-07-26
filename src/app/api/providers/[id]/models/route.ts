@@ -28,6 +28,8 @@ import {
   getProviderValidationGuard,
 } from "@/shared/network/outboundUrlGuardPolicy";
 import { sanitizeErrorMessage } from "@omniroute/open-sse/utils/error";
+import { filterChatSelectableModels } from "@omniroute/open-sse/services/modelEndpointPolicy.ts";
+import { filterSelectableModels } from "@omniroute/open-sse/services/modelLifecycle.ts";
 import { getStaticQoderModels } from "@omniroute/open-sse/services/qoderCli.ts";
 import { deriveConfigFromRegistryModelsUrl } from "./discoveryConfig";
 import {
@@ -83,10 +85,7 @@ import {
   isAutoFetchModelsEnabled,
   persistDiscoveredModels,
 } from "@/lib/providerModels/modelDiscovery";
-import {
-  buildProviderModelsUrl,
-  getDiscoveryClientVersionOptions,
-} from "./discoveryClientVersion";
+import { buildProviderModelsUrl, getDiscoveryClientVersionOptions } from "./discoveryClientVersion";
 import {
   parseGeminiModelsList,
   type GeminiDiscoveryModel,
@@ -126,6 +125,15 @@ import {
   fetchCodexGithubCatalogModels,
 } from "./discovery/codex";
 
+function filterModelsForRoute<T extends { id: string; supportedEndpoints?: readonly string[] }>(
+  provider: string,
+  models: readonly T[],
+  chatOnly: boolean
+): T[] {
+  const selectable = filterSelectableModels(provider, models);
+  return chatOnly ? filterChatSelectableModels(provider, selectable) : selectable;
+}
+
 function toLiveModel(item: Record<string, unknown>): { id: string; name: string } | null {
   const itemId = typeof item.id === "string" ? item.id.trim() : "";
   if (!itemId) return null;
@@ -142,7 +150,8 @@ async function fetchLiveNoAuthModels(
   modelsUrl: string,
   providerId: string,
   connectionId: string,
-  excludeHidden: boolean
+  excludeHidden: boolean,
+  chatOnly: boolean
 ): Promise<NextResponse | null> {
   try {
     const liveResponse = await safeOutboundFetch(modelsUrl, {
@@ -161,9 +170,10 @@ async function fetchLiveNoAuthModels(
       .filter((model): model is { id: string; name: string } => model !== null);
     if (liveModels.length === 0) return null;
 
+    const selectable = filterModelsForRoute(providerId, liveModels, chatOnly);
     const visible = excludeHidden
-      ? liveModels.filter((model) => !getModelIsHidden(providerId, model.id))
-      : liveModels;
+      ? selectable.filter((model) => !getModelIsHidden(providerId, model.id))
+      : selectable;
     return NextResponse.json({
       provider: providerId,
       connectionId,
@@ -179,7 +189,8 @@ async function fetchLiveNoAuthModels(
 async function buildNoAuthModelsResponse(
   providerId: string,
   connectionId: string,
-  excludeHidden: boolean
+  excludeHidden: boolean,
+  chatOnly: boolean
 ) {
   if (isProviderBlockedByIdOrAlias(providerId, (await getSettings()).blockedProviders)) {
     return NextResponse.json({ error: "Provider is disabled" }, { status: 403 });
@@ -192,7 +203,13 @@ async function buildNoAuthModelsResponse(
       : null;
 
   if (modelsUrl) {
-    const live = await fetchLiveNoAuthModels(modelsUrl, providerId, connectionId, excludeHidden);
+    const live = await fetchLiveNoAuthModels(
+      modelsUrl,
+      providerId,
+      connectionId,
+      excludeHidden,
+      chatOnly
+    );
     if (live) return live;
   }
 
@@ -200,9 +217,10 @@ async function buildNoAuthModelsResponse(
     getModelsByProviderId(providerId) || [],
     getStaticModelsForProvider(providerId) || []
   ).map((model) => ({ id: model.id, name: model.name || model.id }));
+  const selectable = filterModelsForRoute(providerId, catalog, chatOnly);
   const visible = excludeHidden
-    ? catalog.filter((model) => !getModelIsHidden(providerId, model.id))
-    : catalog;
+    ? selectable.filter((model) => !getModelIsHidden(providerId, model.id))
+    : selectable;
   return NextResponse.json({
     provider: providerId,
     connectionId,
@@ -227,6 +245,9 @@ export async function GET(
     const excludeHidden = searchParams.get("excludeHidden") === "true";
     const excludeCustom = searchParams.get("excludeCustom") === "true";
     const refresh = searchParams.get("refresh") === "true";
+    const chatOnly =
+      searchParams.get("chatOnly") === "true" ||
+      request.headers.get("x-omniroute-model-surface")?.toLowerCase() === "chat";
 
     const connection = await getCachedProviderConnectionById(id);
     const connectionProvider =
@@ -249,7 +270,8 @@ export async function GET(
       return buildNoAuthModelsResponse(
         noAuthProviderId,
         typeof connection?.id === "string" ? connection.id : id,
-        excludeHidden
+        excludeHidden,
+        chatOnly
       );
     }
 
@@ -308,6 +330,7 @@ export async function GET(
     const buildResponse = (payload: any, statusConfig?: ResponseInit) => {
       if (payload.models && Array.isArray(payload.models)) {
         payload.models = mergeCustomModels(payload.models);
+        payload.models = filterModelsForRoute(provider, payload.models, chatOnly);
       }
       if (excludeHidden && payload.models && Array.isArray(payload.models)) {
         payload.models = payload.models.filter((m: any) => !getModelIsHidden(provider, m.id));
@@ -321,7 +344,11 @@ export async function GET(
     const autoFetchModels = isAutoFetchModelsEnabled(connection.providerSpecificData);
     const cachedDiscoveryModels = usesCuratedModelsOnly
       ? []
-      : await getCachedDiscoveredModels(provider, connectionId);
+      : filterModelsForRoute(
+          provider,
+          await getCachedDiscoveredModels(provider, connectionId),
+          chatOnly
+        );
 
     // Check for synced models from ANY connection of this provider.
     // When sync has been performed (even on a different connection),
@@ -334,8 +361,9 @@ export async function GET(
     }> | null = null;
     try {
       const allSynced = usesCuratedModelsOnly ? [] : await getSyncedAvailableModels(provider);
-      if (Array.isArray(allSynced) && allSynced.length > 0) {
-        providerSyncedModels = allSynced.map((m) => ({
+      const selectableSynced = filterModelsForRoute(provider, allSynced, chatOnly);
+      if (selectableSynced.length > 0) {
+        providerSyncedModels = selectableSynced.map((m) => ({
           id: m.id,
           name: m.name || m.id,
           ...(m.apiFormat ? { apiFormat: m.apiFormat } : {}),
@@ -485,7 +513,11 @@ export async function GET(
       // its other connections) or the static catalog when none remain.
       let freshSynced: Awaited<ReturnType<typeof getSyncedAvailableModels>> = [];
       try {
-        freshSynced = await getSyncedAvailableModels(provider);
+        freshSynced = filterModelsForRoute(
+          provider,
+          await getSyncedAvailableModels(provider),
+          chatOnly
+        );
       } catch {
         /* DB unavailable — fall through to static catalog */
       }

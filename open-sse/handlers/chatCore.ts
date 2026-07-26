@@ -109,6 +109,10 @@ import {
   stripIncompatibleMessageContent,
 } from "../services/modelStrip.ts";
 import { resolveModelAlias } from "../services/modelDeprecation.ts";
+import {
+  formatModelLifecycleMessage,
+  getModelLifecycleDecision,
+} from "../services/modelLifecycle.ts";
 import { normalizeMimoThinking } from "../services/mimoThinking.ts";
 import {
   isOpencodeGoProvider,
@@ -641,6 +645,29 @@ export async function handleChatCore({
     responsesInputItems
   );
 
+  const checkModelLifecycle = (candidateModel: string, warnOnDeprecation: boolean) => {
+    const decision = getModelLifecycleDecision(provider, candidateModel);
+    const message = formatModelLifecycleMessage(decision);
+    if (message && (decision.action === "reject" || warnOnDeprecation)) {
+      log?.warn?.("MODEL_LIFECYCLE", message);
+    }
+    if (decision.action !== "reject" || !message) return null;
+    return createErrorResult(
+      HTTP_STATUS.GONE,
+      message,
+      null,
+      "model_shutdown",
+      "invalid_request_error"
+    );
+  };
+
+  // Check the client-requested target before bypass/background routing can change
+  // `model`. Explicit custom aliases are honored, but built-in lifecycle policy
+  // never substitutes a replacement model implicitly.
+  const requestedLifecycleModel = resolveModelAlias(model);
+  const requestedLifecycleError = checkModelLifecycle(requestedLifecycleModel, false);
+  if (requestedLifecycleError) return requestedLifecycleError;
+
   // Check for bypass patterns (warmup, skip) - return fake response
   const bypassResponse = handleBypassRequest(body, model, userAgent);
   if (bypassResponse) {
@@ -715,6 +742,13 @@ export async function handleChatCore({
   if (resolvedModel !== model) {
     log?.info?.("ALIAS", `Model alias applied: ${model} → ${resolvedModel}`);
   }
+
+  // Provider-scoped lifecycle policy is evaluated after explicit custom aliases
+  // but before target-format resolution or any upstream request. Replacement IDs
+  // are migration guidance only: shutdown models fail clearly instead of being
+  // silently rerouted to a different model with different behavior/cost.
+  const routedLifecycleError = checkModelLifecycle(resolvedModel, true);
+  if (routedLifecycleError) return routedLifecycleError;
 
   // Effort-variant model ids: the Claude / Claude-Code model picker (e.g. VS Code's
   // "Effort" slider) advertises claude-...-{low,medium,high,xhigh,max}. Anthropic has
@@ -3724,8 +3758,8 @@ export async function handleChatCore({
     // Before returning a model-unavailable error upstream, try sibling models
     // from the same family. This keeps the request alive on the same account
     // instead of failing the entire combo.
-    if (isModelUnavailableError(statusCode, message)) {
-      const nextModel = getNextFamilyFallback(currentModel, triedModels);
+    if (isModelUnavailableError(statusCode, message, provider)) {
+      const nextModel = getNextFamilyFallback(currentModel, triedModels, provider);
       if (nextModel) {
         triedModels.add(nextModel);
         currentModel = nextModel;
@@ -3808,12 +3842,12 @@ export async function handleChatCore({
         );
       }
     } else if (isContextOverflowError(statusCode, message)) {
-      const familyCandidates = getModelFamily(currentModel).filter(
+      const familyCandidates = getModelFamily(currentModel, provider).filter(
         (m) => m !== currentModel && !triedModels.has(m)
       );
       const nextModel =
-        findLargerContextModel(currentModel, familyCandidates) ??
-        getNextFamilyFallback(currentModel, triedModels);
+        findLargerContextModel(currentModel, familyCandidates, provider) ??
+        getNextFamilyFallback(currentModel, triedModels, provider);
       if (nextModel) {
         triedModels.add(nextModel);
         currentModel = nextModel;
@@ -4060,7 +4094,7 @@ export async function handleChatCore({
       persistFailureUsage(HTTP_STATUS.BAD_GATEWAY, "empty_content");
 
       // Trigger non-recursive fallback for empty content
-      const nextModel = getNextFamilyFallback(currentModel, triedModels);
+      const nextModel = getNextFamilyFallback(currentModel, triedModels, provider);
       if (nextModel) {
         triedModels.add(nextModel);
         currentModel = nextModel;
