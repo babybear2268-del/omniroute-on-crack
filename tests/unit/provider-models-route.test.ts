@@ -127,6 +127,24 @@ test("provider models route returns 404 for unknown connections", async () => {
   assert.deepEqual(await response.json(), { error: "Connection not found" });
 });
 
+test("provider models route hides OpenAI lifecycle and media models from stale synced catalogs", async () => {
+  const connection = await seedConnection("openai", { apiKey: "sk-openai" });
+  await modelsDb.replaceSyncedAvailableModelsForConnection("openai", connection.id, [
+    { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", source: "imported" },
+    { id: "gpt-5.2-codex", name: "GPT-5.2 Codex", source: "imported" },
+    { id: "gpt-5.3-chat-latest", name: "GPT-5.3 Chat", source: "imported" },
+    { id: "gpt-image-2", name: "GPT Image 2", source: "imported" },
+    { id: "sora-2-pro", name: "Sora 2 Pro", source: "imported" },
+  ]);
+
+  const response = await callRoute(connection.id, "?chatOnly=true");
+  const body = (await response.json()) as { models: Array<{ id: string }> };
+  const ids = body.models.map((model) => model.id);
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(ids, ["gpt-5.6-sol"]);
+});
+
 test("provider models route rejects connections with an empty provider id", async () => {
   const connection = await seedConnection("openai", {
     apiKey: "sk-openai",

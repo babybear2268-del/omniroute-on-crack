@@ -28,6 +28,8 @@ import { getAllVideoModels } from "@omniroute/open-sse/config/videoRegistry";
 import { getAllMusicModels } from "@omniroute/open-sse/config/musicRegistry";
 import { REGISTRY } from "@omniroute/open-sse/config/providerRegistry";
 import { CODEX_NATIVE_UNPREFIXED_MODELS } from "@omniroute/open-sse/services/model";
+import { getModelEndpointDecision } from "@omniroute/open-sse/services/modelEndpointPolicy";
+import { isModelSelectable } from "@omniroute/open-sse/services/modelLifecycle";
 import { resolveNestedComboTargets } from "@omniroute/open-sse/services/combo";
 import {
   AUTO_TEMPLATE_VARIANTS,
@@ -713,7 +715,19 @@ async function buildUnifiedModelsResponseCore(
       Object.keys(syncedModelsByProvider).filter((pid) => {
         if (providerUsesCuratedModelsOnly(pid)) return false;
         const models = syncedModelsByProvider[pid];
-        return Array.isArray(models) && models.length > 0;
+        return (
+          Array.isArray(models) &&
+          models.some((model) => {
+            const endpointDecision = getModelEndpointDecision(
+              pid,
+              model.id,
+              model.supportedEndpoints
+            );
+            return (
+              isModelSelectable(pid, model.id) && endpointDecision.reason !== "provider-policy"
+            );
+          })
+        );
       })
     );
 
@@ -737,6 +751,7 @@ async function buildUnifiedModelsResponseCore(
       if (providersWithSyncedModels.has(canonicalProviderId)) continue;
 
       for (const model of providerModels) {
+        if (!isModelSelectable(canonicalProviderId, model.id)) continue;
         if (!providerSupportsModel(canonicalProviderId, model.id)) continue;
         const aliasId = `${alias}/${model.id}`;
         if (getModelIsHidden(canonicalProviderId, model.id)) continue;
@@ -829,6 +844,13 @@ async function buildUnifiedModelsResponseCore(
         }
 
         for (const sm of syncedModels) {
+          if (!isModelSelectable(canonicalProviderId, sm.id)) continue;
+          const endpointDecision = getModelEndpointDecision(
+            canonicalProviderId,
+            sm.id,
+            sm.supportedEndpoints
+          );
+          if (endpointDecision.reason === "provider-policy") continue;
           if (!providerSupportsModel(canonicalProviderId, sm.id)) continue;
           if (canonicalProviderId === "codex" && isCodexDiscoveryModelExcluded(sm)) {
             continue;
@@ -1208,6 +1230,13 @@ async function buildUnifiedModelsResponseCore(
         for (const model of providerCustomModels) {
           const modelId = typeof model.id === "string" ? model.id : null;
           if (!modelId) continue;
+          if (!isModelSelectable(canonicalProviderId, modelId)) continue;
+          const endpointDecision = getModelEndpointDecision(
+            canonicalProviderId,
+            modelId,
+            model.supportedEndpoints
+          );
+          if (endpointDecision.reason === "provider-policy") continue;
           if (model.isHidden === true) continue;
           if (getModelIsHidden(canonicalProviderId, modelId)) continue;
           // #6328: apply hidePaidModels to user-defined custom rows too.
